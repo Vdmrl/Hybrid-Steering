@@ -1,0 +1,208 @@
+import json
+import os
+import subprocess
+import sys
+from types import SimpleNamespace
+
+import falcon_runtime
+import pytest
+import run_falcon
+import torch
+from cache import recurrent_tensor
+from falcon_runtime import forward, generate, phases
+from preflight_falcon import attach
+from run_falcon import HERE, blind, conditions, line, prior, read, tasks, write_rows
+
+
+@pytest.mark.parametrize(("name", "expected"), [("1_falcon_hys", 1768), ("2_falcon_caa", 2048)])
+def test_grid(name, expected):
+    job = read(HERE / f"jobs/job{name}_sweep.json")
+    bank = read(HERE / job["prompt_bank"])
+    assert len(bank) == 8
+    cs = conditions(job)
+    assert all(len(c["concepts"]) <= 1 for c in cs)
+    assert len(tasks(job, bank)) == expected
+    assert sum(not c["concepts"] for c in cs) == (name.startswith("1"))
+
+
+def test_dynamic_rss():
+    bank = {
+        "N": {0: torch.tensor([2.0, 0]), 1: torch.tensor([2.0, 0])},
+        "P": {1: torch.tensor([1.0, 0]), 2: torch.tensor([0.0, 1])},
+    }
+    spec = {
+        "N": {"layers": [0, 1], "norm_mode": "natural", "value": 0.5, "window": 28},
+        "P": {"layers": [1, 2], "norm_mode": "unit", "value": 2**0.5, "window": 32},
+    }
+    out = phases(bank, spec, 1, "falcon_caa")
+    torch.testing.assert_close(out[0][1], torch.tensor([2**0.5, 0]))
+    torch.testing.assert_close(out[0][0], torch.tensor([1.0, 0]))
+    torch.testing.assert_close(out[0][2], torch.tensor([0.0, 1]))
+    assert set(out[28]) == {1, 2}
+    torch.testing.assert_close(out[28][1], torch.tensor([1.0, 0]))
+    assert out[32] == {}
+    combo = {
+        "id": "combo",
+        "method": "falcon_caa",
+        "lambda": 0.75,
+        "variant": "rss",
+        "concepts": spec,
+    }
+    assert (
+        len(
+            tasks(
+                {
+                    "id": "fixture",
+                    "runner": "falcon_caa",
+                    "expected": 1,
+                    "max_new_tokens": 8,
+                    "conditions": [combo],
+                },
+                [{"id": "q", "text": "question"}],
+            )
+        )
+        == 1
+    )
+
+
+def test_resume_and_ascii(tmp_path):
+    planned = {
+        "t": {"task_id": "t", "answer_id": "answer-id", "prompt_id": "q", "prompt": "question"}
+    }
+    row = {**planned["t"], "response": "café\x85hello\u2028world"}
+    shard = tmp_path / "workers" / "worker-01"
+    shard.mkdir(parents=True)
+    (shard / "rows.jsonl").write_bytes(line(row).encode("ascii") + b'{"torn"')
+    assert prior(tmp_path, planned) == {"t": row}
+    write_rows(tmp_path / "blind.jsonl", blind([row]))
+    raw = (tmp_path / "blind.jsonl").read_bytes()
+    assert len(raw.decode("ascii").splitlines()) == 1 and b"\\u0085" in raw
+    assert json.loads(raw)["answers"][0] == {"answer_id": "answer-id", "text": row["response"]}
+    other = tmp_path / "workers" / "worker-02"
+    other.mkdir()
+    write_rows(other / "rows.jsonl", [row])
+    with pytest.raises(ValueError, match="duplicate task_id"):
+        prior(tmp_path, planned)
+
+
+def test_frozen_parsers(tmp_path):
+    paths = [os.getenv(k) for k in ("FALCON_TRAIT_JUDGE_PATH", "FALCON_QUALITY_JUDGE_PATH")]
+    if not all(paths):
+        pytest.skip("Set paths to the two original offline judge snapshots")
+    path = tmp_path / "blind.jsonl"
+    write_rows(
+        path,
+        blind(
+            [
+                {
+                    "prompt_id": "q",
+                    "answer_id": "opaque-id",
+                    "prompt": "question",
+                    "response": "café\x85answer",
+                }
+            ]
+        ),
+    )
+    commands = [
+        r"from ready_judge.core import input_rows; import sys; r=input_rows(sys.argv[1]); assert r[0]['text']=='caf\u00e9\x85answer'",
+        r"from hybrid_judge.runner import read_jsonl,trait_tasks; from pathlib import Path; import sys; [(p,a)]=list(trait_tasks(read_jsonl(Path(sys.argv[1])))); assert a.text=='caf\u00e9\x85answer'",
+    ]
+    for root, src in zip(paths, commands, strict=True):
+        subprocess.run(
+            [sys.executable, "-B", "-c", src, str(path)],
+            check=True,
+            env={**os.environ, "PYTHONPATH": root},
+        )
+
+
+def test_real_pinned_falcon_cpu(monkeypatch):
+    from transformers import FalconH1Config, FalconH1ForCausalLM
+
+    torch.set_num_threads(1)
+    cfg = FalconH1Config(
+        vocab_size=32,
+        hidden_size=16,
+        intermediate_size=32,
+        num_hidden_layers=2,
+        num_attention_heads=2,
+        num_key_value_heads=1,
+        head_dim=8,
+        mamba_d_ssm=16,
+        mamba_d_head=8,
+        mamba_n_heads=2,
+        mamba_d_state=4,
+        mamba_d_conv=3,
+        mamba_chunk_size=4,
+        mamba_rms_norm=True,
+        pad_token_id=0,
+        eos_token_id=31,
+    )
+    model = FalconH1ForCausalLM(cfg).to(torch.bfloat16).eval()
+    meta = attach(model, n=2)
+    assert meta["original_formula_sha256"].startswith("36f2451")
+    with torch.inference_mode():
+        state = recurrent_tensor(forward(model, [1, 2, 3]).past_key_values, 0)
+    assert state.shape == (1, 2, 8, 4)
+    monkeypatch.setattr(falcon_runtime, "prefix", lambda *_: [1, 2, 3])
+    tok = SimpleNamespace(
+        encode=lambda *_, **_kw: [4],
+        decode=lambda ids, **_: " ".join(map(str, ids)),
+        eos_token_id=31,
+    )
+    cases = [
+        ("falcon_hys", "none", {}, {}),
+        (
+            "falcon_hys",
+            "clamp",
+            {"N": {0: torch.ones_like(state)}},
+            {"N": {"layers": [0], "norm_mode": "natural", "value": 0.1, "window": 1, "beta": 0.1}},
+        ),
+        (
+            "falcon_hys",
+            "no_clamp",
+            {"N": {0: torch.ones_like(state)}},
+            {"N": {"layers": [0], "norm_mode": "natural", "value": 0.1, "window": None, "beta": 0}},
+        ),
+        (
+            "falcon_caa",
+            "rss",
+            {"N": {0: torch.ones(16)}},
+            {"N": {"layers": [0], "norm_mode": "unit", "value": 0.5, "window": 1}},
+        ),
+    ]
+    for method, variant, bank, spec in cases:
+        row = generate(
+            model,
+            tok,
+            "q",
+            3,
+            bank,
+            {"method": method, "variant": variant, "concepts": spec, "lambda": 1},
+        )
+        assert 0 <= len(row["token_ids"]) <= 3 and row["finish_reason"] in ("eos", "length")
+
+
+def test_dispatch_routes_and_keeps_completed_shards(tmp_path, monkeypatch):
+    calls = []
+    planned = {str(i): {"task_id": str(i)} for i in range(16)}
+    args = SimpleNamespace(gpus="0,1", workers_per_gpu=2, output=tmp_path, vectors=tmp_path)
+    job = {"runner": "falcon_caa", "max_new_tokens": 8}
+
+    def spawn(argv, *, env, stdout, stderr):
+        path = run_falcon.Path(argv[-1])
+        chunk = read(path)
+        calls.append((env["CUDA_VISIBLE_DEVICES"], [r["task_id"] for r in chunk["tasks"]]))
+        failed = len(calls) == 2
+        segment = chunk["tasks"][:1] if failed else chunk["tasks"]
+        write_rows(path.with_name("rows.jsonl"), segment)
+        return SimpleNamespace(wait=lambda: int(failed), poll=lambda: int(failed))
+
+    monkeypatch.setattr(run_falcon.subprocess, "Popen", spawn)
+    with pytest.raises(RuntimeError, match="worker"):
+        run_falcon.dispatch(args, job, list(planned.values()), {})
+    assert [g for g, _ in calls] == ["0", "0", "1", "1"]
+    assert [len(ids) for _, ids in calls] == [4] * 4
+    assert set(planned) - set(prior(tmp_path, planned)) == {"5", "9", "13"}
+    args.workers_per_gpu = 1
+    run_falcon.dispatch(args, job, [planned[t] for t in ("5", "9", "13")], {})
+    assert prior(tmp_path, planned) == planned

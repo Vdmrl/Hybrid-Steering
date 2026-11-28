@@ -1,0 +1,18 @@
+{
+  "id": "falcon-hys-stage1",
+  "runner": "falcon_hys",
+  "prompt_bank": "falcon_dev8.json",
+  "max_new_tokens": 1024,
+  "baseline": true,
+  "expected": 1768,
+  "alpha_bounds": {"N": [0.15, 2.5], "F": [0.25, 5], "T": [0.25, 5], "R": [0.20, 4], "P": [0.15, 3]},
+  "grids": [
+    {"route": "all44", "variant": "clamp", "betas": [0.06, 0.18], "points": 4},
+    {"route": "all44", "variant": "no_clamp", "betas": [0], "points": 8},
+    {"route": "mid22", "variant": "clamp", "betas": [0.08, 0.22], "points": 4},
+    {"route": "early_mid22", "variant": "clamp", "betas": [0.08, 0.22], "points": 4},
+    {"route": "late_mid22", "variant": "clamp", "betas": [0.08, 0.22], "points": 4},
+    {"route": "all44", "variant": "clamp", "betas": [0.07, 0.15], "points": 5, "tags": "N", "window": 28},
+    {"route": "all44", "variant": "clamp", "betas": [0.07, 0.15], "points": 5, "tags": "N", "window": 48}
+  ]
+}
