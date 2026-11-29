@@ -81,3 +81,7 @@ the prompt and the answer. It does not see the steering method. Set
 ## Mixed-scale blind evaluation
 
 The Steering Judge package lives in [judge/](judge/README.md). The current default uses the concrete versioned rubrics, including the updated multilingual Technical boundary. Historical resources and reported scores remain reproducible through explicit resource selection. Scoring retains top-10 logprobs and continuous normalized strength; human calibration is ongoing.
+
+## November Qwen benchmark
+
+The [November Pareto benchmark](experiments/pareto-benchmark/README.md) reproduces the staged layer and strength search for four styles and four languages, followed by the frozen six-suite test.
