@@ -69,3 +69,75 @@ The later problem was **quality**, not a crashed final job: baseline Q=5.00; T s
 ## Verification limits
 
 CPU verification includes real Falcon prefill/bridge/cached decode on randomly initialized tiny BF16 weights, full-size meta-model hook attachment without weight download, the two frozen judge parsers, and sharding/resume with a simulated worker failure. It does not measure full-model GPU throughput, numerical parity with the old model revision, quality or VRAM headroom. For a first cluster run keep workers at 2 and inspect the first finished shards before raising concurrency.
+
+## Stage 1.5: 650 generations; no API calls in the launcher
+
+From the experiment directory:
+
+```bash
+MODEL=/path/to/falcon/snapshot FALCON_VECTORS=/path/to/falcon-drop1/vectors \
+  GPUS=0 WORKERS_PER_GPU=3 bash jobs/run_falcon_drop1b.sh --resume
+```
+
+Use the Stage 1 model revision `41e72f27effbab80cd45b6e884688452253a3686`
+(set `MODEL_REVISION` when using the Hub model ID). Pass the actual `vectors/`
+directory containing `falcon_hys/` and `falcon_caa/` with their sidecar JSON
+manifests. The launcher verifies all ten files against their SHA-256,
+Stage 1 extraction identity, model, and donor provenance before starting jobs.
+Without `FALCON_VECTORS`, set `FALCON_DONORS` to extract in the new output
+directory. Do not regenerate Stage 1 vectors with different model metadata.
+`OUT` optionally overrides the Stage 1.5 output root.
+
+| Job | Generations | Purpose |
+|---|---:|---|
+| baselines | 98 | Frozen simple50/heldout32/independent16 with original IDs and text |
+| numbered_and_leak | 232 | Shared prose baseline, 11 N points per method, three P points per method |
+| probabilistic_refine | 176 | 9 HyS dose/β points and 13 CAA natural points |
+| theistic_refine | 144 | 6 HyS dose/β points and 12 CAA natural/unit points |
+
+All jobs use BF16, greedy decoding and a 1,024-token cap. Three workers share one
+H100 by default; the 1–1.5 h goal requires roughly 60–90 aggregate generated
+tokens/s at 500 tokens/answer, before model loads. This is a planning assumption,
+not a measured H100 runtime. Run `bash jobs/run_falcon_drop1b.sh --dry-run`
+without model or vectors to see the exact task counts. Keep prompt IDs and the
+same system instruction/model when comparing baselines and interventions.
+On a later, separately authorized judge run, all six rubrics on the 106 shared
+baselines, target+Q on the other 544 outputs, and N on the 48 prose P outputs
+means 1,772 calls, roughly $0.30–0.42 with a retry allowance based on Stage 1.
+All six rubrics everywhere would be 3,900 calls, roughly $0.70–0.90 with a
+reserve. No paid requests are made by this package.
+
+### Why this follow-up
+
+- All eight original development prompts invite advice, actionable options,
+  or a systematic comparison. No explicit numbering request was given, but
+  Falcon emitted real numbered lists in all eight. The new prose bank removes
+  enumeration cues without banning lists; measure its baseline before
+  interpreting N or P→N. Use paired question IDs even if the new baseline is
+  not strictly zero. Do not treat enlarged held-out baseline measurements as
+  a tuning split for the composition.
+- HyS P at `all44 α=1.10521 β=.18`: dev-03 repeats a closing paragraph almost
+  verbatim, and dev-06 alternates recycled “Conflicts of Interest” and
+  “Uncertainty” sections with varied text. Neither is just a clean long answer.
+  Keep 1,024 tokens; try β=.09/.12/.15 on the center and two adjacent doses.
+- CAA R's clean natural point (late_mid22 α=.153487) gives 62.5%, Q=5 and
+  8/8 EOS. The next natural point α=.410896 gives 100% but Q=1 and 0/8 EOS.
+  Unit on early_mid22 already gives 87.5%, Q=3.875 and 8/8 EOS at the top
+  gain 24, so refine on both sides. For CAA P, late_mid22 α=.811253 gives
+  58.3%, Q=4.5 and 8/8 EOS, below the top α=2.2, which loses the effect and
+  collapses quality. The untuned interval is between those doses, not beyond
+  the maximum.
+
+### Heterogeneous HyS for Stage 2
+
+An explicit `conditions` entry in a `falcon_hys` job can use
+`variant: "clamp"` with F at `beta: 0` (single-write, all44), R at positive
+beta (mid22) and N at positive beta with `window: 28` (all44), each with its
+own `layers`, `value`, and `norm_mode: "natural"`. At the bridge all overlap
+directions participate in RSS and the regularized Gram solve. From t=1 onward,
+beta-zero directions leave the active basis; at t=28 a 28-token N window has
+expired. Each phase uses its own layer incidence, RSS and Gram fit against the
+original pre-bridge cache. Use `variant: "no_rss"` for unit rescaling γ=1,
+`"no_gram"` for independent diagonal corrections, or `"no_clamp"` for a
+single write for the whole condition. Stage 2 job construction/launch is not
+part of Stage 1.5.

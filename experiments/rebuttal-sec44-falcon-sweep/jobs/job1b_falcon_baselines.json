@@ -1,0 +1,9 @@
+{
+  "id": "falcon-stage1b-external-baselines",
+  "runner": "falcon_hys",
+  "prompt_bank": "falcon_external98.json",
+  "max_new_tokens": 1024,
+  "baseline": true,
+  "expected": 98,
+  "sweep_points": []
+}

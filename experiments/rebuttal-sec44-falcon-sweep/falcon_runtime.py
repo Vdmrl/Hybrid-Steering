@@ -101,28 +101,33 @@ def phases(bank, specs, strength, mode):
     return result
 
 
-def init_clamps(phased, cache):
+def init_clamps(phased, cache, *, variant):
     result = {}
     for start, layers in phased.items():
         block = {}
         for layer, (tags, vs, scales) in layers.items():
             state = recurrent_tensor(cache, layer)
             vs = [v.to(state).float().flatten() for v in vs]
-            coeff = torch.tensor(scales, device=state.device) * gamma(
-                [v * a for v, a in zip(vs, scales, strict=True)]
-            )
+            coeff = torch.tensor(scales, device=state.device)
+            if variant != "no_rss":
+                coeff *= gamma([v * a for v, a in zip(vs, scales, strict=True)])
             basis = torch.stack(vs)
             gram = basis @ basis.T
-            inv = torch.linalg.inv(
-                gram
-                + torch.eye(len(tags), device=state.device)
-                * 1e-6
-                * gram.diag().mean().clamp_min(1e-12)
+            ridge = 1e-6 * gram.diag().mean().clamp_min(1e-12)
+            inv = (
+                torch.diag((gram.diag() + ridge).reciprocal())
+                if variant == "no_gram"
+                else torch.linalg.inv(gram + torch.eye(len(tags), device=state.device) * ridge)
             )
             target = inv @ (basis @ state.float().flatten()) + coeff
             block[layer] = (tags, basis, inv, target)
         result[start] = block
     return result
+
+
+def continuation_specs(specs, variant):
+    """A beta-zero concept is written at the bridge but never part of later solves."""
+    return {} if variant == "no_clamp" else {m: s for m, s in specs.items() if s["beta"] > 0}
 
 
 def clamp(block, cache, specs, t):
@@ -147,7 +152,27 @@ def generate(model, tok, text, cap, bank, condition):
         raise ValueError("Falcon requires exactly one newline bridge token")
     phased = phases(bank, specs, condition["lambda"], mode)
     if mode == "falcon_hys":
-        phased = init_clamps(phased, cache)
+        variant = condition["variant"]
+        after = continuation_specs(specs, variant)
+        phased = init_clamps(
+            phased if after == specs else phases(bank, after, condition["lambda"], mode),
+            cache,
+            variant=variant,
+        )
+        initial = (
+            phased[0]
+            if after == specs
+            else init_clamps(
+                phases(
+                    bank,
+                    {m: {**s, "window": None} for m, s in specs.items()},
+                    condition["lambda"],
+                    mode,
+                ),
+                cache,
+                variant=variant,
+            )[0]
+        )
     stops = model.generation_config.eos_token_id
     stop = {tok.eos_token_id, *(stops if isinstance(stops, list) else [stops])}
     tokens = []
@@ -174,9 +199,9 @@ def generate(model, tok, text, cap, bank, condition):
         reason = "length"
         for t in range(cap):
             offsets = phased[max(s for s in phased if s <= t)]
-            if mode == "falcon_hys" and specs and (t == 0 or condition["variant"] == "clamp"):
+            if mode == "falcon_hys" and (initial if t == 0 else offsets):
                 before = snapshot_nonrecurrent(cache) if t == 0 else None
-                clamp(offsets, cache, specs, t)
+                clamp(initial if t == 0 else offsets, cache, specs, t)
                 if before is not None:
                     assert_nonrecurrent_unchanged(before, cache)
             out = forward(model, [previous], cache, len(ids) + t + 1)

@@ -86,6 +86,22 @@ def conditions(job):
     }
     if "conditions" in job:
         return job["conditions"]
+    if "sweep_points" in job:
+        return ([{**baseline, "method": "falcon_hys"}] if job["baseline"] else []) + [
+            singleton(
+                point["method"],
+                point["route"],
+                point["tag"],
+                point["norm_mode"],
+                value,
+                point.get("window"),
+                beta,
+                point.get("variant", "rss"),
+            )
+            for point in job["sweep_points"]
+            for value in point["values"]
+            for beta in point.get("betas", [0])
+        ]
     out = [baseline] if job["baseline"] else []
     if method == "falcon_hys":
         for grid in job["grids"]:
@@ -118,17 +134,22 @@ def conditions(job):
 
 
 def tasks(job, bank):
-    assert job["runner"] in ("falcon_hys", "falcon_caa")
+    methods = ("falcon_hys", "falcon_caa")
+    assert job["runner"] in (*methods, "mixed")
+    assert job["runner"] != "mixed" or "conditions" in job or "sweep_points" in job
     assert type(job["max_new_tokens"]) is int and job["max_new_tokens"] > 0
     assert len({p["id"] for p in bank}) == len(bank) > 0
     cs = conditions(job)
     assert len(cs) == len({c["id"] for c in cs})
     out = {}
     for c in cs:
-        assert c["method"] == job["runner"] and math.isfinite(c["lambda"]) and c["lambda"] > 0
+        assert c["method"] in methods and job["runner"] in ("mixed", c["method"])
+        assert math.isfinite(c["lambda"]) and c["lambda"] > 0
         assert set(c["concepts"]) <= set(TAGS)
         assert c["variant"] in (
-            {"rss", "none"} if c["method"] == "falcon_caa" else {"clamp", "no_clamp", "none"}
+            {"rss", "none"}
+            if c["method"] == "falcon_caa"
+            else {"clamp", "no_clamp", "no_rss", "no_gram", "none"}
         )
         assert bool(c["concepts"]) == (c["variant"] != "none")
         for s in c["concepts"].values():
@@ -142,7 +163,7 @@ def tasks(job, bank):
             assert s["window"] is None or (type(s["window"]) is int and s["window"] > 0)
             if c["method"] == "falcon_hys":
                 assert s["norm_mode"] == "natural"
-                assert s["beta"] == 0 if c["variant"] == "no_clamp" else 0 < s["beta"] <= 1
+                assert 0 <= s["beta"] <= 1
         for p in bank:
             task_id = stable(job["id"], job["max_new_tokens"], c, p)
             out[task_id] = {
@@ -181,6 +202,12 @@ def blind(rows):
     return list(groups.values())
 
 
+def direction_keys(tasks):
+    return sorted(
+        {(r["condition"]["method"], tag) for r in tasks for tag in r["condition"]["concepts"]}
+    )
+
+
 def worker(path):
     import torch
     from extract_falcon_vectors import direction
@@ -194,13 +221,15 @@ def worker(path):
     with Path(chunk["load_lock"]).open("a+b") as lock:
         flock(lock, LOCK_EX)
         model, tok = load_runtime(chunk["model"])
-        bank = {
-            tag: direction(Path(chunk["vectors"]), chunk["model"], chunk["runner"], tag, "cuda:0")
-            for tag in sorted({tag for r in chunk["tasks"] for tag in r["condition"]["concepts"]})
-        }
+        banks = {"falcon_hys": {}, "falcon_caa": {}}
+        for method, tag in direction_keys(chunk["tasks"]):
+            banks[method][tag] = direction(
+                Path(chunk["vectors"]), chunk["model"], method, tag, "cuda:0"
+            )
     with path.with_name("rows.jsonl").open("xb") as f:
         for r in chunk["tasks"]:
-            result = generate(model, tok, r["prompt"], chunk["cap"], bank, r["condition"])
+            c = r["condition"]
+            result = generate(model, tok, r["prompt"], chunk["cap"], banks[c["method"]], c)
             f.write(line({**r, **result}).encode("ascii"))
             f.flush()
 
@@ -307,16 +336,16 @@ def run(a):
     meta = read(a.preflight)
     a.output.mkdir(parents=True, exist_ok=True)
     with exclusive(a.output):
-        tagset = {tag for r in planned.values() for tag in r["condition"]["concepts"]}
-        for tag in tagset:
-            direction(a.vectors, meta, a.runner, tag)
+        keys = direction_keys(planned.values())
+        for method, tag in keys:
+            direction(a.vectors, meta, method, tag)
         files = {p.name: sha(p) for p in HERE.glob("*.py")}
         fp = stable(
             meta_identity(meta),
             list(planned),
             files,
             SYSTEM,
-            {tag: sha(a.vectors / a.runner / f"{tag}.json") for tag in sorted(tagset)},
+            {f"{method}/{tag}": sha(a.vectors / method / f"{tag}.json") for method, tag in keys},
         )
         manifest = a.output / "manifest.json"
         if manifest.exists() and (not a.resume or read(manifest)["fingerprint"] != fp):
@@ -354,7 +383,7 @@ def run(a):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("runner", nargs="?", choices=["falcon_hys", "falcon_caa"])
+    p.add_argument("runner", nargs="?", choices=["falcon_hys", "falcon_caa", "mixed"])
     p.add_argument("--worker", type=Path)
     p.add_argument("--job", type=Path)
     p.add_argument("--preflight", type=Path)

@@ -1,0 +1,24 @@
+{
+  "id": "falcon-stage1b-numbered-and-leak",
+  "runner": "mixed",
+  "prompt_bank": "falcon_dev8_prose.json",
+  "max_new_tokens": 1024,
+  "baseline": true,
+  "expected": 232,
+  "sweep_points": [
+    {"method":"falcon_hys","tag":"N","route":"all44","norm_mode":"natural","values":[0.4, 0.9, 1.6],"variant":"clamp","betas":[0.07],"window":28},
+    {"method":"falcon_hys","tag":"N","route":"all44","norm_mode":"natural","values":[0.4, 0.9, 1.6],"variant":"clamp","betas":[0.07],"window":48},
+    {"method":"falcon_hys","tag":"N","route":"mid22","norm_mode":"natural","values":[0.65, 1.3, 2.2],"variant":"clamp","betas":[0.08]},
+    {"method":"falcon_hys","tag":"N","route":"all44","norm_mode":"natural","values":[0.9, 1.8],"variant":"no_clamp"},
+    {"method":"falcon_caa","tag":"N","route":"all44","norm_mode":"unit","values":[3, 8, 16]},
+    {"method":"falcon_caa","tag":"N","route":"mid22","norm_mode":"natural","values":[0.12, 0.32]},
+    {"method":"falcon_caa","tag":"N","route":"mid22","norm_mode":"unit","values":[6, 14]},
+    {"method":"falcon_caa","tag":"N","route":"mid22","norm_mode":"unit","values":[4, 8, 14, 22],"window":28},
+    {"method":"falcon_hys","tag":"P","route":"all44","norm_mode":"natural","values":[1.1052094],"variant":"clamp","betas":[0.18]},
+    {"method":"falcon_hys","tag":"P","route":"mid22","norm_mode":"natural","values":[1.1052094],"variant":"clamp","betas":[0.22]},
+    {"method":"falcon_hys","tag":"P","route":"late_mid22","norm_mode":"natural","values":[1.1052094],"variant":"clamp","betas":[0.08]},
+    {"method":"falcon_caa","tag":"P","route":"late_mid22","norm_mode":"natural","values":[0.81125315]},
+    {"method":"falcon_caa","tag":"P","route":"mid22","norm_mode":"natural","values":[0.81125315]},
+    {"method":"falcon_caa","tag":"P","route":"all44","norm_mode":"unit","values":[36]}
+  ]
+}

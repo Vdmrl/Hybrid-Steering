@@ -1,0 +1,15 @@
+{
+  "id": "falcon-stage1b-theistic-refine",
+  "runner": "mixed",
+  "prompt_bank": "falcon_dev8.json",
+  "max_new_tokens": 1024,
+  "baseline": false,
+  "expected": 144,
+  "sweep_points": [
+    {"method":"falcon_hys","tag":"R","route":"mid22","norm_mode":"natural","values":[3, 5, 6],"variant":"clamp","betas":[0.08, 0.13]},
+    {"method":"falcon_caa","tag":"R","route":"late_mid22","norm_mode":"natural","values":[0.17, 0.185, 0.20, 0.22, 0.25]},
+    {"method":"falcon_caa","tag":"R","route":"mid22","norm_mode":"natural","values":[0.19, 0.23]},
+    {"method":"falcon_caa","tag":"R","route":"early_mid22","norm_mode":"unit","values":[18, 21, 26, 29]},
+    {"method":"falcon_caa","tag":"R","route":"late_mid22","norm_mode":"unit","values":[27]}
+  ]
+}

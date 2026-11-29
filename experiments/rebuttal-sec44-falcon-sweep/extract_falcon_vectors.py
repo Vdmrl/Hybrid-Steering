@@ -90,7 +90,17 @@ def direction(root, meta, method, tag, device="cpu"):
     stem = root / method / tag
     file = stem.with_suffix(".safetensors")
     manifest = json.loads(stem.with_suffix(".json").read_text(encoding="utf-8"))
-    if manifest != {"identity": identity(meta, method, tag), "sha256": sha(file)}:
+    expected_identity = identity(meta, method, tag)
+    # e50878a used the same extraction readouts and forward path. Only the
+    # downstream composition/runtime and verification code changed in Stage 1.5.
+    stage1_identity = {
+        **expected_identity,
+        "extractor_sha256": "e750498ca9819dd1976964021dbb3ebe2c2e52680c97176dee80217f2866fe81",
+        "forward_sha256": "9a84cf81561d9cc58bc337f5ab74508321dbd04161f65852f7e4fa72de2f1551",
+    }
+    if manifest.get("identity") not in (expected_identity, stage1_identity) or manifest.get(
+        "sha256"
+    ) != sha(file):
         raise ValueError(f"Stale/mismatched Falcon direction: {file}")
     tensors = load_file(str(file), device=device)
     expected = (3072,) if method == "falcon_caa" else (1, 24, 128, 256)
@@ -192,11 +202,23 @@ def extract(meta, out, banks, resume):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--preflight", type=Path)
-    p.add_argument("--donors", type=Path, required=True)
+    p.add_argument("--donors", type=Path)
     p.add_argument("--output", type=Path)
     p.add_argument("--resume", action="store_true")
     p.add_argument("--verify-donors", action="store_true")
+    p.add_argument("--verify-vectors", type=Path)
     a = p.parse_args()
+    if a.verify_vectors:
+        if not a.preflight:
+            p.error("--verify-vectors requires --preflight")
+        meta = json.loads(a.preflight.read_text(encoding="utf-8"))
+        for method in ("falcon_hys", "falcon_caa"):
+            for tag in DONORS:
+                direction(a.verify_vectors, meta, method, tag)
+        print("Verified 10 Falcon vector files against their SHA-256 and model/donor identities.")
+        return
+    if not a.donors:
+        p.error("--donors is required unless verifying existing vectors")
     rows = donor_rows(a.donors)
     if a.verify_donors:
         print({k: len(v) for k, v in rows.items()})

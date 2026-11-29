@@ -2,6 +2,7 @@ import json
 import os
 import subprocess
 import sys
+from collections import Counter
 from types import SimpleNamespace
 
 import falcon_runtime
@@ -23,6 +24,40 @@ def test_grid(name, expected):
     assert all(len(c["concepts"]) <= 1 for c in cs)
     assert len(tasks(job, bank)) == expected
     assert sum(not c["concepts"] for c in cs) == (name.startswith("1"))
+
+
+def test_stage1b_grids():
+    external = read(HERE / "falcon_external98.json")
+    prose = read(HERE / "falcon_dev8_prose.json")
+    old = read(HERE / "falcon_dev8.json")
+    assert Counter(p["split"] for p in external) == {
+        "simple50": 50,
+        "heldout32": 32,
+        "independent16": 16,
+    }
+    assert len({p["text"].casefold().strip() for p in external + prose + old}) == 114
+    expected = {
+        "baselines": 98,
+        "numbered_and_leak": 232,
+        "probabilistic_refine": 176,
+        "theistic_refine": 144,
+    }
+    ids = set()
+    for name, count in expected.items():
+        job = read(HERE / f"jobs/job1b_falcon_{name}.json")
+        planned = tasks(job, read(HERE / job["prompt_bank"]))
+        assert len(planned) == count and ids.isdisjoint(planned)
+        assert job["max_new_tokens"] == 1024
+        ids.update(planned)
+        if name == "numbered_and_leak":
+            assert Counter((c["method"], "".join(c["concepts"])) for c in conditions(job)) == {
+                ("falcon_hys", ""): 1,
+                ("falcon_hys", "N"): 11,
+                ("falcon_caa", "N"): 11,
+                ("falcon_hys", "P"): 3,
+                ("falcon_caa", "P"): 3,
+            }
+    assert len(ids) == 650
 
 
 def test_dynamic_rss():
@@ -180,6 +215,71 @@ def test_real_pinned_falcon_cpu(monkeypatch):
             {"method": method, "variant": variant, "concepts": spec, "lambda": 1},
         )
         assert 0 <= len(row["token_ids"]) <= 3 and row["finish_reason"] in ("eos", "length")
+
+    # Model really runs the BF16 Mamba path. Trace the live cache edits:
+    # F is single-write, N expires at t=2; only R then remains.
+    spec = {
+        "F": {"layers": [0, 1], "norm_mode": "natural", "value": 0.1, "window": None, "beta": 0},
+        "R": {"layers": [1], "norm_mode": "natural", "value": 0.2, "window": None, "beta": 0.2},
+        "N": {"layers": [0, 1], "norm_mode": "natural", "value": 0.1, "window": 2, "beta": 0.1},
+    }
+    v = torch.ones_like(state, dtype=torch.float32)
+    w = v.clone()
+    w[..., 0] += 1
+    u = v.clone()
+    u[..., 1] -= 0.5
+    bank = {"F": {0: v, 1: v}, "R": {1: w}, "N": {0: u, 1: u}}
+    model.generation_config.eos_token_id = None
+    tok.eos_token_id = None
+    clamp = falcon_runtime.clamp
+    traces = {}
+    for variant in ("clamp", "no_rss", "no_gram", "no_clamp"):
+        trace = traces[variant] = []
+
+        def observe(block, cache, specs, t, trace=trace):
+            clamp(block, cache, specs, t)
+            trace.append(
+                (
+                    t,
+                    {layer: data[0] for layer, data in block.items()},
+                    {layer: recurrent_tensor(cache, layer).clone() for layer in block},
+                )
+            )
+
+        monkeypatch.setattr(falcon_runtime, "clamp", observe)
+        combo = {
+            "id": "mixed-stage2",
+            "method": "falcon_hys",
+            "variant": variant,
+            "concepts": spec,
+            "lambda": 0.75,
+        }
+        assert (
+            len(
+                tasks(
+                    {
+                        "id": "stage2",
+                        "runner": "falcon_hys",
+                        "max_new_tokens": 3,
+                        "expected": 1,
+                        "conditions": [combo],
+                    },
+                    [{"id": "q", "text": "question"}],
+                )
+            )
+            == 1
+        )
+        assert len(generate(model, tok, "q", 3, bank, combo)["token_ids"]) == 3
+        assert trace[0][1] == {0: ["F", "N"], 1: ["F", "R", "N"]}
+        if variant == "no_clamp":
+            assert len(trace) == 1
+        else:
+            assert trace[1][1] == {0: ["N"], 1: ["R", "N"]}
+            assert trace[2][1] == {1: ["R"]}
+    assert not torch.equal(traces["no_rss"][0][2][1], traces["clamp"][0][2][1])
+    torch.testing.assert_close(traces["no_gram"][0][2][1], traces["clamp"][0][2][1])
+    assert not torch.equal(traces["no_gram"][1][2][1], traces["clamp"][1][2][1])
+    torch.testing.assert_close(traces["no_clamp"][0][2][1], traces["clamp"][0][2][1])
 
 
 def test_dispatch_routes_and_keeps_completed_shards(tmp_path, monkeypatch):

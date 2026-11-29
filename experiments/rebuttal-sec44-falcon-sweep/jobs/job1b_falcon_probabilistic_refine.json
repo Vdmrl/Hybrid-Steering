@@ -1,0 +1,13 @@
+{
+  "id": "falcon-stage1b-probabilistic-refine",
+  "runner": "mixed",
+  "prompt_bank": "falcon_dev8.json",
+  "max_new_tokens": 1024,
+  "baseline": false,
+  "expected": 176,
+  "sweep_points": [
+    {"method":"falcon_hys","tag":"P","route":"all44","norm_mode":"natural","values":[0.90, 1.1052094, 1.33],"variant":"clamp","betas":[0.09, 0.12, 0.15]},
+    {"method":"falcon_caa","tag":"P","route":"late_mid22","norm_mode":"natural","values":[0.66, 0.73, 0.78, 0.86, 0.91, 0.98, 1.08]},
+    {"method":"falcon_caa","tag":"P","route":"mid22","norm_mode":"natural","values":[0.66, 0.73, 0.78, 0.86, 0.91, 0.98]}
+  ]
+}
