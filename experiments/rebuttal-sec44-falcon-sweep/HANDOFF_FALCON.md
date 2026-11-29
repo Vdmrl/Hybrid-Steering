@@ -141,3 +141,44 @@ original pre-bridge cache. Use `variant: "no_rss"` for unit rescaling γ=1,
 `"no_gram"` for independent diagonal corrections, or `"no_clamp"` for a
 single write for the whole condition. Stage 2 job construction/launch is not
 part of Stage 1.5.
+
+## Stage 2 final: 3,580 generations on one H100
+
+From this experiment directory, using the Stage 1 Falcon snapshot and vectors:
+
+```bash
+MODEL=/path/to/falcon/snapshot FALCON_VECTORS=/path/to/falcon-drop1/vectors GPUS=0 WORKERS_PER_GPU=3 bash jobs/run_falcon_stage2_final.sh --resume
+```
+
+The launcher pins model revision `41e72f27effbab80cd45b6e884688452253a3686`
+by default, verifies all ten existing vector files, and does not re-extract
+when `FALCON_VECTORS` is set. Without it, provide `FALCON_DONORS` to build
+vectors in `OUT`; the default output root is
+`../../runs/rebuttal-sec44-falcon-sweep/stage2-final`. Run with `--dry-run`
+to print all five plans without model checks or GPU access.
+
+| Priority | Job (job2_falcon_ prefix) | Split | n | Cap |
+|---|---|---|---:|---:|
+| 1 | indep16_and_beta_k1 | independent16 | 512 | 1024 |
+| 2 | headtohead | heldout32 + simple50 | 720 | 2048 |
+| 3 | ablations_k5 | heldout32 + simple50 | 492 | 2048 |
+| 4 | heldout32_hys_lattice | heldout32 | 928 | 2048 |
+| 5 | heldout32_caa_lattice | heldout32 | 928 | 2048 |
+
+The frozen settings in `jobs/stage2_frozen_configs.json` are the ten top-ranked
+selections from `falcon-drop1b-eval/stage1b_scores.json`, checked against the
+report. Baselines already exist in Stage 1.5; these five jobs do not rerun
+them. The 29 lattice subsets plus NFTR and NFTRP from head-to-head cover
+all 31 nonempty subsets once per method on heldout32 at λ=1.
+
+Main HyS French has β=0 after the bridge write; unified and hard use
+positive β on French and include it in every later applicable layer solve.
+Every matched arm uses the same first write and regularized Gram-coordinate
+target. The hard continuation inverts the small coordinate response of
+that Gram basis so that β=1 reaches its target up to cache precision, rather
+than leaving the ridge shrinkage as a residual error. The two reduced k=1
+doses use the explicitly specified rounded values, not a second rounding
+at launch. Scaled hard k=5 at λ=.25 is a separate dose control; matched
+hard k=5 stays at λ=.75. Use head-to-head NFTRP λ=.75 for the main reference.
+No judge calls are made by this package. Return `generations.jsonl`,
+`blind.jsonl` and `manifest.json` for each job; keep shards for resume.

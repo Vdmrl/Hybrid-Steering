@@ -91,16 +91,23 @@ def direction(root, meta, method, tag, device="cpu"):
     file = stem.with_suffix(".safetensors")
     manifest = json.loads(stem.with_suffix(".json").read_text(encoding="utf-8"))
     expected_identity = identity(meta, method, tag)
-    # e50878a used the same extraction readouts and forward path. Only the
-    # downstream composition/runtime and verification code changed in Stage 1.5.
-    stage1_identity = {
-        **expected_identity,
-        "extractor_sha256": "e750498ca9819dd1976964021dbb3ebe2c2e52680c97176dee80217f2866fe81",
-        "forward_sha256": "9a84cf81561d9cc58bc337f5ab74508321dbd04161f65852f7e4fa72de2f1551",
-    }
-    if manifest.get("identity") not in (expected_identity, stage1_identity) or manifest.get(
-        "sha256"
-    ) != sha(file):
+    # e50878a and 3dd0529 used identical readouts and model forward code.
+    # Their file hashes differ because the downstream intervention code evolved.
+    legacy_hashes = (
+        (
+            "e750498ca9819dd1976964021dbb3ebe2c2e52680c97176dee80217f2866fe81",
+            "9a84cf81561d9cc58bc337f5ab74508321dbd04161f65852f7e4fa72de2f1551",
+        ),
+        (
+            "d688876b3657ea9b81cfff0aced8e1f2f6ff6b62f91c34eeac6abaf991402154",
+            "b0d4effe4976075e73d72b0765a293d435eaf7070a3e938148440f33a0bea493",
+        ),
+    )
+    accepted = [expected_identity] + [
+        {**expected_identity, "extractor_sha256": extractor, "forward_sha256": forward_sha}
+        for extractor, forward_sha in legacy_hashes
+    ]
+    if manifest.get("identity") not in accepted or manifest.get("sha256") != sha(file):
         raise ValueError(f"Stale/mismatched Falcon direction: {file}")
     tensors = load_file(str(file), device=device)
     expected = (3072,) if method == "falcon_caa" else (1, 24, 128, 256)

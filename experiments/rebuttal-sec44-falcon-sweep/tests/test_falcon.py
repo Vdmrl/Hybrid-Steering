@@ -60,6 +60,64 @@ def test_stage1b_grids():
     assert len(ids) == 650
 
 
+def test_stage2_grid():
+    bank = read(HERE / "falcon_external98.json")
+    expected = {
+        "indep16_and_beta_k1": (512, 1024),
+        "headtohead": (720, 2048),
+        "ablations_k5": (492, 2048),
+        "heldout32_hys_lattice": (928, 2048),
+        "heldout32_caa_lattice": (928, 2048),
+    }
+    ids, answer_ids, cells = set(), set(), set()
+    plans = {}
+    bank_split = {p["id"]: p["split"] for p in bank}
+    for name, (n, cap) in expected.items():
+        job = read(HERE / f"jobs/job2_falcon_{name}.json")
+        assert job["max_new_tokens"] == cap
+        rows = plans[name] = list(tasks(job, bank).values())
+        assert len(rows) == n
+        for r in rows:
+            assert r["task_id"] not in ids and r["answer_id"] not in answer_ids
+            ids.add(r["task_id"])
+            answer_ids.add(r["answer_id"])
+            # IDs alone could hide duplicated intervention settings in different jobs.
+            c = {k: v for k, v in r["condition"].items() if k not in {"id", "prompt_splits"}}
+            cell = run_falcon.stable(r["prompt_id"], c, cap)
+            assert cell not in cells
+            cells.add(cell)
+    assert len(ids) == len(answer_ids) == len(cells) == 3580
+    h2h = plans["headtohead"]
+    assert Counter(bank_split[r["prompt_id"]] for r in h2h) == {"heldout32": 320, "simple50": 400}
+    for method in ("hys", "caa"):
+        compared = h2h + plans[f"heldout32_{method}_lattice"]
+        lattice = Counter(
+            (r["prompt_id"], "".join(r["condition"]["concepts"]))
+            for r in compared
+            if r["condition"]["method"] == f"falcon_{method}"
+            and r["condition"]["lambda"] == 1
+            and bank_split[r["prompt_id"]] == "heldout32"
+        )
+        assert len(lattice) == 31 * 32 and set(lattice.values()) == {1}
+
+    k1 = {r["condition"]["id"]: r["condition"] for r in plans["indep16_and_beta_k1"]}
+    assert len(k1) == 32
+    for tag in "NFTRP":
+        main = k1[f"hys_{tag}_l1"]["concepts"][tag]
+        hard = k1[f"beta_hard_100_matched_{tag}"]["concepts"][tag]
+        assert hard == {**main, "beta": 1}
+    french = k1["hys_F_l1"]["concepts"]["F"]
+    assert french["beta"] == 0
+    assert k1["beta_unified_008_F"]["concepts"]["F"] == {**french, "beta": 0.08}
+    assert k1["beta_hard_100_cons_F"]["concepts"]["F"] == {**french, "beta": 1, "value": 0.170}
+    assert k1["beta_hard_100_mid_F"]["concepts"]["F"] == {**french, "beta": 1, "value": 0.5311}
+    ab = {r["condition"]["id"]: r["condition"] for r in plans["ablations_k5"]}
+    assert all(s["beta"] == 0.08 for s in ab["beta_unified_008"]["concepts"].values())
+    for arm, strength in (("matched", 0.75), ("scaled", 0.25)):
+        hard = ab[f"beta_hard_100_{arm}"]
+        assert hard["lambda"] == strength and all(s["beta"] == 1 for s in hard["concepts"].values())
+
+
 def test_dynamic_rss():
     bank = {
         "N": {0: torch.tensor([2.0, 0]), 1: torch.tensor([2.0, 0])},
@@ -280,6 +338,45 @@ def test_real_pinned_falcon_cpu(monkeypatch):
     torch.testing.assert_close(traces["no_gram"][0][2][1], traces["clamp"][0][2][1])
     assert not torch.equal(traces["no_gram"][1][2][1], traces["clamp"][1][2][1])
     torch.testing.assert_close(traces["no_clamp"][0][2][1], traces["clamp"][0][2][1])
+
+    # Take the arm definitions from the real configuration, not a mock beta.
+    stage2 = conditions(read(HERE / "jobs/job2_falcon_ablations_k5.json"))
+    first_writes = {}
+    for condition in stage2:
+        if condition["id"] not in (
+            "beta_unified_008",
+            "beta_hard_100_matched",
+            "beta_hard_100_scaled",
+        ):
+            continue
+        tiny = {
+            tag: {**spec[tag], "beta": condition["concepts"][tag]["beta"]}
+            for tag in ("F", "R", "N")
+        }
+        seen = []
+
+        def check_projection(block, cache, specs, t, seen=seen, arm=condition["id"]):
+            clamp(block, cache, specs, t)
+            seen.append((t, block[1][0], specs["F"]["beta"]))
+            if t == 0:
+                first_writes[arm] = recurrent_tensor(cache, 1).clone()
+            if specs["F"]["beta"] == 1:
+                for layer, (_, basis, inv, target, _) in block.items():
+                    actual = inv @ (basis @ recurrent_tensor(cache, layer).float().flatten())
+                    torch.testing.assert_close(actual, target, atol=2e-6, rtol=2e-5)
+
+        monkeypatch.setattr(falcon_runtime, "clamp", check_projection)
+        result = generate(model, tok, "q", 3, bank, {**condition, "concepts": tiny})
+        assert len(result["token_ids"]) == 3
+        beta = condition["concepts"]["F"]["beta"]
+        assert seen == [
+            (0, ["F", "R", "N"], beta),
+            (1, ["F", "R", "N"], beta),
+            (2, ["F", "R"], beta),
+        ]
+    torch.testing.assert_close(
+        first_writes["beta_unified_008"], first_writes["beta_hard_100_matched"], atol=0, rtol=0
+    )
 
 
 def test_dispatch_routes_and_keeps_completed_shards(tmp_path, monkeypatch):

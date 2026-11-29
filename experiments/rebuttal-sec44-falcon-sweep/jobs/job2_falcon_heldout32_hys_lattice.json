@@ -1,0 +1,42 @@
+{
+  "id": "falcon-stage2-heldout32-hys-lattice",
+  "runner": "falcon_hys",
+  "prompt_bank": "falcon_external98.json",
+  "frozen_configs": "jobs/stage2_frozen_configs.json",
+  "prompt_splits": [
+    "heldout32"
+  ],
+  "max_new_tokens": 2048,
+  "expected": 928,
+  "conditions": [
+    {"id":"hys_F_l1","method":"falcon_hys","variant":"clamp","lambda":1,"active":"F"},
+    {"id":"hys_N_l1","method":"falcon_hys","variant":"clamp","lambda":1,"active":"N"},
+    {"id":"hys_P_l1","method":"falcon_hys","variant":"clamp","lambda":1,"active":"P"},
+    {"id":"hys_R_l1","method":"falcon_hys","variant":"clamp","lambda":1,"active":"R"},
+    {"id":"hys_T_l1","method":"falcon_hys","variant":"clamp","lambda":1,"active":"T"},
+    {"id":"hys_FP_l1","method":"falcon_hys","variant":"clamp","lambda":1,"active":"FP"},
+    {"id":"hys_FR_l1","method":"falcon_hys","variant":"clamp","lambda":1,"active":"FR"},
+    {"id":"hys_FT_l1","method":"falcon_hys","variant":"clamp","lambda":1,"active":"FT"},
+    {"id":"hys_NF_l1","method":"falcon_hys","variant":"clamp","lambda":1,"active":"NF"},
+    {"id":"hys_NP_l1","method":"falcon_hys","variant":"clamp","lambda":1,"active":"NP"},
+    {"id":"hys_NR_l1","method":"falcon_hys","variant":"clamp","lambda":1,"active":"NR"},
+    {"id":"hys_NT_l1","method":"falcon_hys","variant":"clamp","lambda":1,"active":"NT"},
+    {"id":"hys_RP_l1","method":"falcon_hys","variant":"clamp","lambda":1,"active":"RP"},
+    {"id":"hys_TP_l1","method":"falcon_hys","variant":"clamp","lambda":1,"active":"TP"},
+    {"id":"hys_TR_l1","method":"falcon_hys","variant":"clamp","lambda":1,"active":"TR"},
+    {"id":"hys_FRP_l1","method":"falcon_hys","variant":"clamp","lambda":1,"active":"FRP"},
+    {"id":"hys_FTP_l1","method":"falcon_hys","variant":"clamp","lambda":1,"active":"FTP"},
+    {"id":"hys_FTR_l1","method":"falcon_hys","variant":"clamp","lambda":1,"active":"FTR"},
+    {"id":"hys_NFP_l1","method":"falcon_hys","variant":"clamp","lambda":1,"active":"NFP"},
+    {"id":"hys_NFR_l1","method":"falcon_hys","variant":"clamp","lambda":1,"active":"NFR"},
+    {"id":"hys_NFT_l1","method":"falcon_hys","variant":"clamp","lambda":1,"active":"NFT"},
+    {"id":"hys_NRP_l1","method":"falcon_hys","variant":"clamp","lambda":1,"active":"NRP"},
+    {"id":"hys_NTP_l1","method":"falcon_hys","variant":"clamp","lambda":1,"active":"NTP"},
+    {"id":"hys_NTR_l1","method":"falcon_hys","variant":"clamp","lambda":1,"active":"NTR"},
+    {"id":"hys_TRP_l1","method":"falcon_hys","variant":"clamp","lambda":1,"active":"TRP"},
+    {"id":"hys_FTRP_l1","method":"falcon_hys","variant":"clamp","lambda":1,"active":"FTRP"},
+    {"id":"hys_NFRP_l1","method":"falcon_hys","variant":"clamp","lambda":1,"active":"NFRP"},
+    {"id":"hys_NFTP_l1","method":"falcon_hys","variant":"clamp","lambda":1,"active":"NFTP"},
+    {"id":"hys_NTRP_l1","method":"falcon_hys","variant":"clamp","lambda":1,"active":"NTRP"}
+  ]
+}

@@ -101,7 +101,7 @@ def phases(bank, specs, strength, mode):
     return result
 
 
-def init_clamps(phased, cache, *, variant):
+def init_clamps(phased, cache, *, variant, exact=False):
     result = {}
     for start, layers in phased.items():
         block = {}
@@ -120,7 +120,11 @@ def init_clamps(phased, cache, *, variant):
                 else torch.linalg.inv(gram + torch.eye(len(tags), device=state.device) * ridge)
             )
             target = inv @ (basis @ state.float().flatten()) + coeff
-            block[layer] = (tags, basis, inv, target)
+            # Same regularized coordinates and target in every arm. A write
+            # of a @ basis changes those coordinates by (inv @ gram) @ a.
+            # Undo that shrinkage for the hard continuation only.
+            hard_gain = torch.linalg.inv(inv @ gram) if exact else None
+            block[layer] = (tags, basis, inv, target, hard_gain)
         result[start] = block
     return result
 
@@ -131,11 +135,14 @@ def continuation_specs(specs, variant):
 
 
 def clamp(block, cache, specs, t):
-    for layer, (tags, basis, inv, target) in block.items():
+    for layer, (tags, basis, inv, target, hard_gain) in block.items():
         state = recurrent_tensor(cache, layer)
         current = inv @ (basis @ state.float().flatten())
         beta = torch.tensor([1 if t == 0 else specs[m]["beta"] for m in tags], device=state.device)
-        state.add_((((target - current) * beta) @ basis).reshape_as(state).to(state))
+        gap = (target - current) * beta
+        if t > 0 and hard_gain is not None:
+            gap = hard_gain @ gap
+        state.add_((gap @ basis).reshape_as(state).to(state))
         if not torch.isfinite(state).all():
             raise FloatingPointError(f"Invalid clamp on layer {layer}")
 
@@ -158,6 +165,9 @@ def generate(model, tok, text, cap, bank, condition):
             phased if after == specs else phases(bank, after, condition["lambda"], mode),
             cache,
             variant=variant,
+            exact=variant != "no_gram"
+            and bool(after)
+            and all(s["beta"] == 1 for s in after.values()),
         )
         initial = (
             phased[0]

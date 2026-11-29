@@ -1,0 +1,20 @@
+{
+  "id": "falcon-stage2-ablations-k5",
+  "runner": "falcon_hys",
+  "prompt_bank": "falcon_external98.json",
+  "frozen_configs": "jobs/stage2_frozen_configs.json",
+  "prompt_splits": [
+    "heldout32",
+    "simple50"
+  ],
+  "max_new_tokens": 2048,
+  "expected": 492,
+  "conditions": [
+    {"id":"no_clamp","method":"falcon_hys","variant":"no_clamp","lambda":0.75,"active":"NFTRP","beta_override":0},
+    {"id":"beta_unified_008","method":"falcon_hys","variant":"clamp","lambda":0.75,"active":"NFTRP","beta_override":0.08},
+    {"id":"beta_hard_100_matched","method":"falcon_hys","variant":"clamp","lambda":0.75,"active":"NFTRP","beta_override":1},
+    {"id":"beta_hard_100_scaled","method":"falcon_hys","variant":"clamp","lambda":0.25,"active":"NFTRP","beta_override":1},
+    {"id":"no_rss","method":"falcon_hys","variant":"no_rss","lambda":0.75,"active":"NFTRP"},
+    {"id":"no_gram","method":"falcon_hys","variant":"no_gram","lambda":0.75,"active":"NFTRP"}
+  ]
+}

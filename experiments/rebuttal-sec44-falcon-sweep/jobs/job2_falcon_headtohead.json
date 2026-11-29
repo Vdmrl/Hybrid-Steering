@@ -1,0 +1,28 @@
+{
+  "id": "falcon-stage2-headtohead",
+  "runner": "mixed",
+  "prompt_bank": "falcon_external98.json",
+  "frozen_configs": "jobs/stage2_frozen_configs.json",
+  "max_new_tokens": 2048,
+  "expected": 720,
+  "conditions": [
+    {"id":"hys_NFTRP_l1_heldout32","method":"falcon_hys","variant":"clamp","lambda":1,"active":"NFTRP","prompt_splits":["heldout32"]},
+    {"id":"hys_NFTRP_l0.75_heldout32","method":"falcon_hys","variant":"clamp","lambda":0.75,"active":"NFTRP","prompt_splits":["heldout32"]},
+    {"id":"hys_NFTRP_l0.5_heldout32","method":"falcon_hys","variant":"clamp","lambda":0.5,"active":"NFTRP","prompt_splits":["heldout32"]},
+    {"id":"hys_NFTR_l1_heldout32","method":"falcon_hys","variant":"clamp","lambda":1,"active":"NFTR","prompt_splits":["heldout32"]},
+    {"id":"hys_NFTR_l0.75_heldout32","method":"falcon_hys","variant":"clamp","lambda":0.75,"active":"NFTR","prompt_splits":["heldout32"]},
+    {"id":"hys_NFTRP_l1_simple50","method":"falcon_hys","variant":"clamp","lambda":1,"active":"NFTRP","prompt_splits":["simple50"]},
+    {"id":"hys_NFTRP_l0.75_simple50","method":"falcon_hys","variant":"clamp","lambda":0.75,"active":"NFTRP","prompt_splits":["simple50"]},
+    {"id":"hys_NFTRP_l0.5_simple50","method":"falcon_hys","variant":"clamp","lambda":0.5,"active":"NFTRP","prompt_splits":["simple50"]},
+    {"id":"hys_NFTR_l0.75_simple50","method":"falcon_hys","variant":"clamp","lambda":0.75,"active":"NFTR","prompt_splits":["simple50"]},
+    {"id":"caa_NFTRP_l1_heldout32","method":"falcon_caa","variant":"rss","lambda":1,"active":"NFTRP","prompt_splits":["heldout32"]},
+    {"id":"caa_NFTRP_l0.75_heldout32","method":"falcon_caa","variant":"rss","lambda":0.75,"active":"NFTRP","prompt_splits":["heldout32"]},
+    {"id":"caa_NFTRP_l0.5_heldout32","method":"falcon_caa","variant":"rss","lambda":0.5,"active":"NFTRP","prompt_splits":["heldout32"]},
+    {"id":"caa_NFTR_l1_heldout32","method":"falcon_caa","variant":"rss","lambda":1,"active":"NFTR","prompt_splits":["heldout32"]},
+    {"id":"caa_NFTR_l0.75_heldout32","method":"falcon_caa","variant":"rss","lambda":0.75,"active":"NFTR","prompt_splits":["heldout32"]},
+    {"id":"caa_NFTRP_l1_simple50","method":"falcon_caa","variant":"rss","lambda":1,"active":"NFTRP","prompt_splits":["simple50"]},
+    {"id":"caa_NFTRP_l0.75_simple50","method":"falcon_caa","variant":"rss","lambda":0.75,"active":"NFTRP","prompt_splits":["simple50"]},
+    {"id":"caa_NFTRP_l0.5_simple50","method":"falcon_caa","variant":"rss","lambda":0.5,"active":"NFTRP","prompt_splits":["simple50"]},
+    {"id":"caa_NFTR_l0.75_simple50","method":"falcon_caa","variant":"rss","lambda":0.75,"active":"NFTR","prompt_splits":["simple50"]}
+  ]
+}

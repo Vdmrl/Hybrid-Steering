@@ -85,7 +85,26 @@ def conditions(job):
         "concepts": {},
     }
     if "conditions" in job:
-        return job["conditions"]
+        if "frozen_configs" not in job:
+            return job["conditions"]
+        frozen = read(HERE / job["frozen_configs"])["concepts"]
+        expanded = []
+        for row in job["conditions"]:
+            active = row["active"]
+            assert active and len(set(active)) == len(active)
+            bank = frozen[row["method"]]
+            specs = {tag: dict(bank[tag]) for tag in active}
+            for tag, spec in specs.items():
+                if "beta_override" in row:
+                    assert row["method"] == "falcon_hys"
+                    spec["beta"] = row["beta_override"]
+                if "values" in row:
+                    spec["value"] = row["values"][tag]
+            condition = {
+                k: v for k, v in row.items() if k not in {"active", "beta_override", "values"}
+            }
+            expanded.append({**condition, "concepts": specs})
+        return expanded
     if "sweep_points" in job:
         return ([{**baseline, "method": "falcon_hys"}] if job["baseline"] else []) + [
             singleton(
@@ -164,7 +183,12 @@ def tasks(job, bank):
             if c["method"] == "falcon_hys":
                 assert s["norm_mode"] == "natural"
                 assert 0 <= s["beta"] <= 1
+        splits = c.get("prompt_splits", job.get("prompt_splits"))
+        if splits is not None:
+            assert splits and set(splits) <= {p.get("split") for p in bank}
         for p in bank:
+            if splits is not None and p.get("split") not in splits:
+                continue
             task_id = stable(job["id"], job["max_new_tokens"], c, p)
             out[task_id] = {
                 "task_id": task_id,
