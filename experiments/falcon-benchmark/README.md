@@ -18,14 +18,14 @@ M ← M (I − w wᵀ) + scale · reference · u wᵀ
 
 ## Две H100
 
-Судья нужен во время прогона. Следующий этап не начинается, пока не оценены все задания текущего. DeepSeek нет, судья — Qwen3.5-9B на vLLM. Оценки WildChat и валидации technical — ожидаемое значение цифр 0, 1 и 2. Для Arabic выраженность считает Lingua, а связность и релевантность всё равно идут в Qwen.
+Судья нужен во время прогона. Следующий этап не начинается, пока не оценены все задания текущего. DeepSeek нет, судья — Qwen3.8-27B на vLLM. В bf16 это около 54 ГиБ, на одну H100 он помещается целиком, второму воркеру Falcon на этой карте места не остаётся. Оценки WildChat и валидации technical — ожидаемое значение цифр 0, 1 и 2. Для Arabic выраженность считает Lingua, а связность и релевантность всё равно идут в Qwen.
 
-Одна карта отдаётся судье, вторая — одному воркеру Falcon. На одной карте генерации прогон занимает около четырёх суток. Большая часть этого времени — тестовые куски GSM8K. Вторая карта генерации сокращает срок примерно вдвое, но тогда судью надо сажать на ту же карту, только если `nvidia-smi` показывает под него свободные ~30 ГиБ и `FALCON_MEMORY_FRACTION` не даёт воркеру забрать память vLLM.
+Одна карта отдаётся судье, вторая — одному воркеру Falcon. На одной карте генерации прогон занимает около четырёх суток. Большая часть этого времени — тестовые куски GSM8K.
 
 Карта 0, судья:
 
 ```bash
-CUDA_VISIBLE_DEVICES=0 vllm serve Qwen/Qwen3.5-9B \
+CUDA_VISIBLE_DEVICES=0 vllm serve Qwen/Qwen3.8-27B \
   --dtype bfloat16 \
   --max-model-len 8192 \
   --gpu-memory-utilization 0.90 \
@@ -63,7 +63,7 @@ export FALCON_QWEN_BENCH="$PWD/experiments/pareto-benchmark"
 export FALCON_GPUS=1
 export FALCON_MEMORY_FRACTION=0.9
 export OPENAI_BASE_URL="http://127.0.0.1:8000/v1"
-export HYBRID_BENCH_JUDGE_MODEL="Qwen/Qwen3.5-9B"
+export HYBRID_BENCH_JUDGE_MODEL="Qwen/Qwen3.8-27B"
 export HYBRID_BENCH_REVIEW=1
 export TOKENIZERS_PARALLELISM=false
 mkdir -p "$FALCON_RUN/weights"
