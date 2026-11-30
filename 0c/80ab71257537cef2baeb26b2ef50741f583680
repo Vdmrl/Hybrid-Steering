@@ -1,0 +1,20 @@
+experiments/falcon-benchmark/README.md
+  s_068817a10f44cd::t_17b0ea3dcf80a6 25-27
+  s_068817a10f44cd::t_3d434fcc30ea64 32,34-36,39,43
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "0c80ab71257537cef2baeb26b2ef50741f583680",
+  "prompts": {},
+  "sessions": {
+    "s_068817a10f44cd": {
+      "agent_id": {
+        "tool": "cursor",
+        "id": "048e356d-33ee-4125-b0e6-43542c033a94",
+        "model": "grok-4.7"
+      },
+      "human_author": "Slava Chaunin <67190162+Ssslakter@users.noreply.github.com>"
+    }
+  }
+}
