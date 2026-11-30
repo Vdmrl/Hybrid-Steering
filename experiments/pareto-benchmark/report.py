@@ -2,16 +2,11 @@
 
 import html
 import json
+import os
 import time
 from collections import defaultdict
 
-import matplotlib
-import numpy as np
-
-matplotlib.use("Agg")
-import matplotlib.pyplot as plt
-from numbered_sequence import numbered_passage
-from queue_db import CAPS, CONCEPTS, ROOT, atomic, connection, filename, load
+from queue_db import CAPS, CONCEPTS, ROOT, active_concepts, atomic, connection, filename, load, test_suites
 
 OUT = ROOT / "report"
 OPEN = ("alpacaeval", "wildchat")
@@ -38,16 +33,36 @@ SKIN = {
     "full": "#925187",
     "clamp": "#a03c38",
 }
-plt.rcParams.update(
-    {
-        "font.family": "DejaVu Sans",
-        "font.size": 9,
-        "svg.fonttype": "none",
-        "pdf.fonttype": 42,
-        "axes.spines.top": False,
-        "axes.spines.right": False,
-    }
-)
+np = None
+plt = None
+numbered_passage = None
+
+
+def plotting() -> None:
+    global np, plt, numbered_passage
+    if plt is not None:
+        return
+    import matplotlib
+    import numpy as numpy_lib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as pyplot
+
+    from numbered_sequence import numbered_passage as passage
+
+    pyplot.rcParams.update(
+        {
+            "font.family": "DejaVu Sans",
+            "font.size": 9,
+            "svg.fonttype": "none",
+            "pdf.fonttype": 42,
+            "axes.spines.top": False,
+            "axes.spines.right": False,
+        }
+    )
+    np = numpy_lib
+    plt = pyplot
+    numbered_passage = passage
 
 
 def interval(x, draws):
@@ -89,6 +104,7 @@ def export(fig, k, name, ax, handles):
 
 
 def render(db, k):
+    plotting()
     bank = {s: [r["id"] for r in load(ROOT / "sets" / (s + ".json"))] for s in CAPS}
     rng = np.random.default_rng(261126)
     draws = {s: rng.integers(len(ids), size=(2000, len(ids))) for s, ids in bank.items()}
@@ -232,12 +248,35 @@ def render(db, k):
         export(fig, k, "alpha_" + s, axes, handles)
 
 
+def summarize(db, concept: str) -> None:
+    suites = test_suites()
+    pooled: dict[tuple[str, str], list] = {}
+    for job in db.execute("select * from jobs where stage=4 and (k=? or k='base')", (concept,)):
+        if job["suite"] not in suites or job["score"] != "done":
+            continue
+        rated = load(filename(job, True))["ratings"]
+        batch = rated[concept if job["suite"] == "wildchat" else job["suite"]]
+        pooled.setdefault((job["cfg"], job["suite"]), []).extend(batch)
+    rows = []
+    for (cfg, suite), batch in pooled.items():
+        record = {"cfg": json.loads(cfg), "suite": suite, "n": len(batch)}
+        if suite == "wildchat":
+            record.update(
+                {name: sum(row[name] for row in batch) / len(batch) for name in ("trait", "C", "R", "H")}
+            )
+        else:
+            record["passed"] = sum(bool(row["passed"]) for row in batch) / len(batch)
+        rows.append(record)
+    atomic(OUT / (concept + ".json"), rows)
+
+
 def main():
     OUT.mkdir(exist_ok=True)
     db = connection()
+    concepts = active_concepts()
     while True:
         complete = []
-        for k in CONCEPTS:
+        for k in concepts:
             if not (OUT / (k + ".ready")).exists():
                 if not db.execute("select 1 from jobs where stage=4 and k=?", (k,)).fetchone():
                     continue
@@ -246,7 +285,10 @@ def main():
                     (k,),
                 ).fetchone():
                     continue
-                render(db, k)
+                if os.environ.get("HYBRID_BENCH_REVIEW") == "1":
+                    summarize(db, k)
+                else:
+                    render(db, k)
                 (OUT / (k + ".ready")).touch()
             complete.append(k)
         sections = []
@@ -266,7 +308,7 @@ def main():
             tmp = OUT / "index.tmp"
             tmp.write_text(doc)
             tmp.replace(OUT / "index.html")
-        if len(complete) == len(CONCEPTS):
+        if len(complete) == len(concepts):
             return
         time.sleep(60)
 

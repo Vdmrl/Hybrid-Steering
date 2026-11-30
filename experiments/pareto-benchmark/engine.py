@@ -36,13 +36,15 @@ class Engine(Runner):
     def __init__(self):
         self.t, self.m, self.blocks = load()
         self.norm = json.loads((ROOT / "weights" / "reference.json").read_text())
+        self.batched_prefill = True
         self.store = {}
         self.letters = self.t([" " + s for s in "ABCD"], add_special_tokens=False).input_ids
         assert all(len(s) == 1 for s in self.letters)
 
     def use(self, k):
         if k == "base":
-            k = "numbered"
+            k = "numbered" if (ROOT / "weights" / "numbered.pt").exists() else "technical"
+        self.concept = k
         if k not in self.store:
             d = torch.load(
                 ROOT / "weights" / (k + ".pt"), map_location=self.m.device, weights_only=True
@@ -57,6 +59,20 @@ class Engine(Runner):
             self.store[k] = (rs, d["layers"], mat, u, v)
         self.rs, self.layers, self.mat, self.u, self.v = self.store[k]
 
+    def mean_matrix(self) -> torch.Tensor:
+        cached = getattr(self, "_mean_matrix", {})
+        if self.concept not in cached:
+            path = ROOT / "weights" / f"mean_{self.concept}.pt"
+            raw = torch.load(path, map_location=self.m.device, weights_only=True)["matrix"].float()
+            cached[self.concept] = (
+                raw / raw.flatten(1).norm(dim=1)[:, None, None, None] * self.norm["gdn"]
+            )
+            self._mean_matrix = cached
+        return cached[self.concept]
+
+    def full_matrix(self, method: str) -> torch.Tensor:
+        return self.mean_matrix() if method == "full_mean" else self.mat
+
     @contextlib.contextmanager
     def seed(self, method, a):
         mod = sys.modules[self.blocks[self.layers[0]].linear_attn.__class__.__module__]
@@ -70,7 +86,9 @@ class Engine(Runner):
             unit = self.u[n]
             target = self.v[n][None] * a
             initial = (
-                self.mat[n] * a if method == "full" else unit[:, :, None] * target[0, :, None, :]
+                self.full_matrix(method)[n] * a
+                if method in ("full", "full_mean")
+                else unit[:, :, None] * target[0, :, None, :]
             )[None].contiguous()
             if method == "clamp":
                 return literal_chunk(
@@ -100,7 +118,7 @@ class Engine(Runner):
         x = torch.tensor([ids], device=self.m.device)
         targets = {}
         begin = scope == "prompt"
-        hys = m in ("rank1", "full", "clamp")
+        hys = m in ("rank1", "full", "full_mean", "clamp")
         with self.caa(m, layer, a if begin else 0):
             with self.seed(m, a) if hys and begin and a else contextlib.nullcontext():
                 self.step(x[:, :-1], c)
@@ -113,13 +131,41 @@ class Engine(Runner):
                     if m == "clamp":
                         targets[i] = torch.einsum("hk,bhkv->bhv", u, st.float()) + v
                     st.add_(
-                        (self.mat[n] * a if m == "full" else u[:, :, None] * v[:, None, :]).to(st)
+                        (
+                            self.full_matrix(m)[n] * a
+                            if m in ("full", "full_mean")
+                            else u[:, :, None] * v[:, None, :]
+                        ).to(st)
                     )
                 elif m == "clamp":
                     targets[i] = v.unsqueeze(0)
         with self.caa(m, layer, a):
             lg = self.step(x[:, -1:], c)
         return c, lg, len(ids), targets
+
+    def prefill_many(self, sequences: list[list[int]], cfg):
+        scope, method, layer, scale = cfg
+        width = max(len(seq) for seq in sequences)
+        batch = len(sequences)
+        device = self.m.device
+        token_ids = torch.full((batch, width), self.t.pad_token_id, dtype=torch.long, device=device)
+        mask = torch.zeros((batch, width), dtype=torch.long, device=device)
+        positions = torch.zeros((batch, width), dtype=torch.long, device=device)
+        lengths = []
+        for index, seq in enumerate(sequences):
+            length = len(seq)
+            lengths.append(length)
+            token_ids[index, width - length :] = torch.tensor(seq, dtype=torch.long, device=device)
+            mask[index, width - length :] = 1
+            positions[index, width - length :] = torch.arange(length, device=device)
+        cache = DynamicCache(config=self.m.config)
+        prompt_scale = scale if scope == "prompt" else 0
+        with self.caa(method, layer, prompt_scale):
+            self.step(token_ids[:, :-1], cache, mask[:, :-1], positions[:, :-1])
+        length_tensor = torch.tensor(lengths, device=device)
+        with self.caa(method, layer, scale):
+            logits = self.step(token_ids[:, -1:], cache, mask, (length_tensor - 1)[:, None])
+        return cache, logits, lengths
 
     @torch.inference_mode()
     def batch_full(self, data, cfg, cap, suite):
@@ -129,18 +175,24 @@ class Engine(Runner):
             return pref(self.t, r["prompt"])
 
         all_ids = self.t([template(r) for r in data], add_special_tokens=False).input_ids
-        rec = [self.prefill(ids, cfg) for ids in all_ids]
-        cs, logits, lens, ts = zip(*rec)
-        lg = torch.cat(logits)
+        method, layer, scale = cfg[1], cfg[2], cfg[3]
+        hys = method in ("rank1", "full", "full_mean", "clamp")
+        if (hys and scale) or not self.batched_prefill:
+            rec = [self.prefill(ids, cfg) for ids in all_ids]
+            cs, logits, lens, ts = zip(*rec)
+            lg = torch.cat(logits)
+            targets = {i: torch.cat([x[i] for x in ts]) for i in ts[0]}
+            cache = self.combine(list(cs), list(lens))
+            del rec, cs, ts
+        else:
+            cache, lg, lens = self.prefill_many(all_ids, cfg)
+            targets = {}
         if suite == "mmlu":
             scores = lg[:, [s[0] for s in self.letters]].tolist()
             return [
                 dict(id=r["id"], prediction=max(range(4), key=zs.__getitem__), logits=zs)
                 for r, zs in zip(data, scores)
             ]
-        targets = {i: torch.cat([x[i] for x in ts]) for i in ts[0]}
-        cache = self.combine(list(cs), list(lens))
-        del rec, cs, ts
         lengths = torch.tensor(lens, device=self.m.device)
         batch = len(data)
         seq = torch.empty((batch, cap), dtype=torch.long, device=self.m.device)

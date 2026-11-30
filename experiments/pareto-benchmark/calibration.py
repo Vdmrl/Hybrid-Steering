@@ -8,7 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from metric import metric
 from paths import style_path
 from prepare import quality_controls
-from queue_db import CONCEPTS, ROOT, atomic
+from queue_db import ROOT, atomic, concept_families
 from rate import LANG, judge
 
 
@@ -22,7 +22,8 @@ def main():
     import sys
 
     language_phase = sys.argv[-1] == "languages"
-    for k in CONCEPTS[4:] if language_phase else CONCEPTS[:4]:
+    keys = dict(concept_families())["languages" if language_phase else "styles"]
+    for k in keys:
         if k in LANG:
             rows = read(ROOT / "input" / f"{k}.jsonl")
             for r in random.Random(2607).sample(rows, 12):
@@ -38,8 +39,8 @@ def main():
                     )
                 else:
                     jobs.append((k, k, i, expected, r["user_prompt"], r[side]))
-    for r in quality_controls():
-        if not language_phase and r["phase"] == "fresh":
+    for r in quality_controls() if not language_phase and "numbered" in keys else []:
+        if r["phase"] == "fresh":
             jobs.append((r["metric"], r["metric"], len(jobs), r["arm"], r["prompt"], r["text"]))
 
     def one(job):

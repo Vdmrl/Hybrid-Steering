@@ -1,16 +1,33 @@
 import json
 import time
 
-from queue_db import CAPS, CONCEPTS, ROOT, atomic, connection, enqueue, load, tx
+from queue_db import (
+    CAPS,
+    ROOT,
+    active_concepts,
+    atomic,
+    concept_families,
+    connection,
+    enqueue,
+    load,
+    test_suites,
+    tx,
+)
 
 
 def group(c):
     sc, m, layer, a = c
-    return (
-        sc
-        + "-"
-        + ("single" if m == "caa" and isinstance(layer, int) else "all" if m == "caa" else m)
-    )
+    if m == "caa" and isinstance(layer, int):
+        return sc + "-single"
+    if m == "caa":
+        return sc + "-all"
+    if m == "caa_clamp" and layer == "all":
+        return sc + "-caa_clamp-all"
+    return sc + "-" + m
+
+
+def keeps_two(name: str) -> bool:
+    return name.endswith("single") or name.endswith(("-caa_clamp", "-pid", "-sae"))
 
 
 def rank(r):
@@ -60,12 +77,12 @@ def decide(db, k, g, stage, rs):
                 continue
             layers.add(layer)
             retained.append(cfg)
-            if len(layers) == (2 if g.endswith("single") else 1):
+            if len(layers) == (2 if keeps_two(g) else 1):
                 break
         cfgs = []
         for scope, m, layer, a in retained:
             layers_here = [layer]
-            if isinstance(layer, int):
+            if m in ("caa", "caa_clamp", "sae") and isinstance(layer, int):
                 layers_here += [i for i in (layer - 1, layer + 1) if 4 <= i <= 28]
             for layer in layers_here:
                 for scale in (0.5, 1.0, 2.0):
@@ -97,12 +114,25 @@ def decide(db, k, g, stage, rs):
     )
 
 
+def expected_groups(db, concept: str) -> set[str]:
+    found = set()
+    for row in db.execute("select cfg from jobs where k=? and stage=0", (concept,)):
+        found.add(group(json.loads(row["cfg"])))
+    planned = ROOT / "planned_methods.json"
+    if planned.exists():
+        for name in json.loads(planned.read_text()):
+            for scope in ("gen", "prompt"):
+                found.add(scope + "-" + name)
+    return found
+
+
 def main():
     db = connection()
-    sizes = {s: len(load(ROOT / "sets" / (s + ".json"))) for s in CAPS}
+    suites = test_suites()
+    sizes = {suite: len(load(ROOT / "sets" / (suite + ".json"))) for suite in suites}
     while True:
         with tx(db):
-            for k in CONCEPTS:
+            for k in active_concepts():
                 for stage in range(4):
                     for g, rs in summary(db, k, stage).items():
                         if marked(db, k, g, stage) or any(not r["metrics"] for r in rs):
@@ -110,30 +140,32 @@ def main():
                         d = decide(db, k, g, stage, rs)
                         mark(db, k, g, stage, d)
                         print("advanced", k, g, stage, flush=True)
-            for family, keys in [("styles", CONCEPTS[:4]), ("languages", CONCEPTS[4:])]:
-                if marked(db, family, "test", 4):
+            families = concept_families()
+            for family, keys in families:
+                if not keys or marked(db, family, "test", 4):
                     continue
                 choices = [
                     (m["k"], m["grp"], json.loads(m["data"]))
                     for m in db.execute("select * from marks where stage in (2,3)")
                     if m["k"] in keys and "anchor" in json.loads(m["data"])
                 ]
-                if len(choices) != 10 * len(keys):
+                needed = {(k, g) for k in keys for g in expected_groups(db, k)}
+                if {(k, g) for k, g, _c in choices} != needed:
                     continue
-                assert len({(k, g) for k, g, c in choices}) == len(choices)
                 atomic(ROOT / f"selected_{family}_before_test.json", choices)
                 cfgs = [("base", ["gen", "base", None, 0])] + [
                     (k, c["anchor"][:3] + [a]) for k, g, c in choices for a in c["alphas"]
                 ]
                 for k, c in cfgs:
-                    for suite, cap in CAPS.items():
+                    for suite in suites:
+                        cap = CAPS[suite]
                         for lo in range(0, sizes[suite], 32):
                             enqueue(db, k, 4, c, suite, lo, min(lo + 32, sizes[suite]), cap)
                 mark(db, family, "test", 4, dict(conditions=len(cfgs)))
-            if (
-                all(marked(db, f, "test", 4) for f in ("styles", "languages"))
-                and not db.execute("select 1 from jobs where score!='done' limit 1").fetchone()
-            ):
+            names = [name for name, keys in families if keys]
+            if all(marked(db, name, "test", 4) for name in names) and not db.execute(
+                "select 1 from jobs where score!='done' limit 1"
+            ).fetchone():
                 atomic(ROOT / "COMPLETE", dict(timestamp=time.time()))
                 break
         time.sleep(12)

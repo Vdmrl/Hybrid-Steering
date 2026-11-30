@@ -1,4 +1,5 @@
 import json
+import os
 import sys
 import time
 import traceback
@@ -6,7 +7,7 @@ from statistics import mean
 
 import torch
 from engine import Engine, literal_chunk, pref
-from queue_db import CONCEPTS, PRIORITY, ROOT, atomic, connection, filename, load, tx
+from queue_db import PRIORITY, ROOT, active_concepts, atomic, connection, filename, load, tx
 
 
 def check_clamp(e):
@@ -48,12 +49,15 @@ def check_clamp(e):
 
 @torch.inference_mode()
 def main(slot):
-    while not all((ROOT / "weights" / f"norm_{k}.json").exists() for k in CONCEPTS):
+    concepts = active_concepts()
+    while not all((ROOT / "weights" / f"norm_{k}.json").exists() for k in concepts):
         time.sleep(2)
+    copies = int(os.environ.get("HYBRID_BENCH_WORKERS_PER_GPU", "1"))
+    time.sleep((int(slot) % copies) * 12)
     db = connection()
     with tx(db):
         if not (ROOT / "weights/reference.json").exists():
-            norms = [x for k in CONCEPTS for x in load(ROOT / "weights" / f"norm_{k}.json")]
+            norms = [x for k in concepts for x in load(ROOT / "weights" / f"norm_{k}.json")]
             atomic(
                 ROOT / "weights/reference.json",
                 dict(
@@ -64,7 +68,7 @@ def main(slot):
     torch.set_float32_matmul_precision("highest")
     torch.backends.cuda.matmul.allow_tf32 = False
     engine = Engine()
-    engine.use("numbered")
+    engine.use("numbered" if (ROOT / "weights" / "numbered.pt").exists() else concepts[0])
     check_clamp(engine)
     data = {
         p.stem: load(p)
@@ -91,10 +95,36 @@ def main(slot):
     assert torch.isfinite(ref).all() and torch.isfinite(raw).all()
     # Chunk and recurrent BF16 kernels can exchange tokens separated by a fraction of a logit.
     assert raw.max() - raw[ref.argmax()] <= 0.5 and ref.max() - ref[raw.argmax()] <= 0.5
-    for meth in ["caa", "rank1", "full", "clamp"]:
-        z = engine.prefill(ids, ["prompt", meth, 8 if meth == "caa" else None, 0])[1][0]
+    for meth, layer in [
+        ("caa", 8),
+        ("caa_clamp", 8),
+        ("caa_clamp", "all"),
+        ("pid", 0),
+        ("rank1", None),
+        ("full", None),
+        ("full_mean", None),
+        ("clamp", None),
+    ]:
+        z = engine.prefill(ids, ["prompt", meth, layer, 0])[1][0]
         torch.testing.assert_close(z, ref, rtol=0, atol=0)
     print("SMOKE OK", slot, engine.norm, flush=True)
+    samples = [
+        engine.t.encode(pref(engine.t, row["prompt"]), add_special_tokens=False)
+        for row in data["validation"][:3]
+    ]
+    check_cfg = ["gen", "caa_clamp", 8, 0.2]
+    try:
+        solo = [engine.prefill(seq, check_cfg)[1][0] for seq in samples]
+        batched_logits = engine.prefill_many(samples, check_cfg)[1]
+        gaps = [(solo[i] - batched_logits[i]).abs().max().item() for i in range(len(samples))]
+        same = [int(solo[i].argmax()) == int(batched_logits[i].argmax()) for i in range(len(samples))]
+        if not all(same) or max(gaps) > 0.5:
+            raise RuntimeError(f"tokens {same} gaps {gaps}")
+    except Exception as exc:
+        engine.batched_prefill = False
+        print("BATCH PREFILL OFF", slot, type(exc).__name__, exc, flush=True)
+    else:
+        print("BATCH PREFILL", slot, [round(gap, 4) for gap in gaps], flush=True)
     while not (ROOT / "COMPLETE").exists():
         with tx(db):
             j = db.execute(
@@ -113,7 +143,10 @@ def main(slot):
                 rs = data[j["suite"]][j["lo"] : j["hi"]]
                 answers = []
                 tic = time.monotonic()
-                batch = 32 if j["suite"] not in ("gsm8k", "mmlu") else 16
+                if j["suite"] in ("gsm8k", "mmlu"):
+                    batch = 16
+                else:
+                    batch = int(os.environ.get("HYBRID_BENCH_GEN_BATCH", "32"))
                 index = 0
                 while index < len(rs):
                     try:

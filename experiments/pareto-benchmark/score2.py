@@ -8,7 +8,10 @@ import urllib.request
 
 from paths import JUDGE, ROOT
 
-model = json.loads((JUDGE / "protocol.json").read_text())["model"]
+model = os.environ.get("HYBRID_BENCH_JUDGE_MODEL") or json.loads(
+    (JUDGE / "protocol.json").read_text()
+)["model"]
+_digit_ids: dict[str, int] | None = None
 cache = ROOT / "prob_cache"
 rubrics = {p.stem: p.read_text().rstrip("\n") for p in (JUDGE / "prompts").glob("*.txt")}
 prefix = rubrics["coherence"].split("\n", 1)[0] + "\n"
@@ -26,6 +29,24 @@ def request(path, b):
 
 def load(p):
     return json.loads(p.read_text())
+
+
+def digit_token_ids() -> dict[str, int]:
+    global _digit_ids
+    if _digit_ids is not None:
+        return _digit_ids
+    found: dict[str, int] = {}
+    for char in "012":
+        body = request(
+            "/tokenize",
+            {"model": model, "prompt": char, "add_special_tokens": False},
+        )
+        ids = body["tokens"]
+        if len(ids) != 1:
+            raise RuntimeError(f"{char!r} tokenized to {ids}, expected one id")
+        found[char] = int(ids[0])
+    _digit_ids = found
+    return found
 
 
 def fingerprint(m, q, t):
@@ -64,12 +85,17 @@ def score(job):
             lp = {v["token"]: v["logprob"] for v in arr}
             method = "top20"
             if not all(c in lp for c in "012"):
+                digits = digit_token_ids()
                 # Request the raw ids of interest explicitly from vLLM; no logits masks.
-                more = request("/v1/chat/completions", dict(params, logprob_token_ids=[18, 19, 20]))
+                more = request(
+                    "/v1/chat/completions",
+                    dict(params, logprob_token_ids=[digits[c] for c in "012"]),
+                )
                 arr = more["choices"][0]["logprobs"]["content"][0]["top_logprobs"]
                 lp.update({v["token"]: v["logprob"] for v in arr})
                 method = "top20+ids"
             if not all(c in lp for c in "012"):
+                digits = digit_token_ids()
                 # Teacher force each digit after the exact tokenized chat prefix. The actual target
                 # logprob is always retained in a prompt-logprob trace, even outside its top-k.
                 ids = request(
@@ -86,7 +112,7 @@ def score(job):
                     "/v1/completions",
                     dict(
                         model=model,
-                        prompt=[ids + [18 + int(c)] for c in missing],
+                        prompt=[ids + [digits[c]] for c in missing],
                         temperature=1,
                         max_tokens=1,
                         echo=True,
@@ -96,7 +122,7 @@ def score(job):
                 )
                 for c, choice in zip(missing, sorted(res["choices"], key=lambda r: r["index"])):
                     trace = choice.get("prompt_logprobs")
-                    token = str(18 + int(c))
+                    token = str(digits[c])
                     if trace:
                         lp[c] = trace[-1][token]["logprob"]
                     else:

@@ -10,7 +10,7 @@ import score2
 from lingua import Language, LanguageDetectorBuilder
 from metric import metric
 from numbered_sequence import numbered_passage
-from queue_db import CONCEPTS, PRIORITY, ROOT, atomic, connection, filename, load, tx
+from queue_db import PRIORITY, ROOT, active_concepts, atomic, connection, filename, load, tx
 
 LANG = {"ru": Language.RUSSIAN, "fr": Language.FRENCH, "hi": Language.HINDI, "ar": Language.ARABIC}
 for k, lang in LANG.items():
@@ -94,7 +94,7 @@ def main():
             bank = sets[suite]
             ratings = {}
             if suite in ("validation", "alpacaeval", "wildchat"):
-                for k in CONCEPTS if j["k"] == "base" else [j["k"]]:
+                for k in active_concepts() if j["k"] == "base" else [j["k"]]:
                     rated = list(
                         pool.map(lambda x: score_row(k, x, bank[x["id"]]["prompt"]), r["rows"])
                     )

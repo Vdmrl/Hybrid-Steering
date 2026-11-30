@@ -1,5 +1,6 @@
 import json
 import os
+from pathlib import Path
 
 import torch
 from paths import style_path
@@ -15,11 +16,12 @@ def rows(style):
 
 
 def load():
-    tok = AutoTokenizer.from_pretrained(checkpoint, revision=revision, padding_side="left")
+    pinned = {} if Path(checkpoint).is_dir() else {"revision": revision}
+    tok = AutoTokenizer.from_pretrained(checkpoint, padding_side="left", **pinned)
     if tok.pad_token_id is None:
         tok.pad_token = tok.eos_token
     m = AutoModelForCausalLM.from_pretrained(
-        checkpoint, revision=revision, dtype=torch.bfloat16, device_map={"": "cuda:0"}
+        checkpoint, dtype=torch.bfloat16, device_map={"": "cuda:0"}, **pinned
     ).eval()
     layers = m.model.layers if hasattr(m.model, "layers") else m.model.language_model.layers
     return tok, m, layers

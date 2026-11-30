@@ -3,11 +3,13 @@
 import hashlib
 import io
 import json
+import os
 import random
 import re
 import zipfile
+from pathlib import Path
 from urllib.parse import urlencode
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
 
 from paths import HERE, REPO, ROOT, style_path
 
@@ -24,7 +26,14 @@ def verify(data, digest, label):
 
 
 def fetch(url):
-    with urlopen(url, timeout=180) as response:
+    request = Request(url)
+    token = os.environ.get("HF_TOKEN") or os.environ.get("HUGGING_FACE_HUB_TOKEN")
+    token_file = Path.home() / ".cache/huggingface/token"
+    if not token and token_file.exists():
+        token = token_file.read_text().strip()
+    if token and "huggingface.co" in url:
+        request.add_header("Authorization", f"Bearer {token}")
+    with urlopen(request, timeout=180) as response:
         return response.read()
 
 
